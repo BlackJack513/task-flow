@@ -16,6 +16,7 @@ if (process.env.TASKFLOW_DATA_DIR) {
 }
 
 let mainWindow = null;
+let revealMainWindow = null;
 let dataFile = '';
 let backupFile = '';
 let windowStateFile = '';
@@ -28,6 +29,7 @@ if (!gotTheLock) {
   app.on('second-instance', () => {
     if (!mainWindow) return;
     if (mainWindow.isMinimized()) mainWindow.restore();
+    if (revealMainWindow) revealMainWindow();
     mainWindow.show();
     mainWindow.focus();
   });
@@ -98,21 +100,7 @@ function createMainWindow() {
   }
 
   mainWindow = new BrowserWindow(windowOptions);
-
-  if (isWindows && !captureMode) {
-    mainWindow.once('ready-to-show', () => {
-      if (saved.maximized) {
-        mainWindow.maximize();
-      }
-      mainWindow.show();
-    });
-  } else {
-    mainWindow.once('ready-to-show', () => {
-      if (saved.maximized && !captureMode) mainWindow.maximize();
-      mainWindow.show();
-      if (captureMode) mainWindow.focus();
-    });
-  }
+  revealMainWindow = attachRevealHandlers(mainWindow, saved, captureMode);
 
   mainWindow.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
   mainWindow.webContents.on('will-navigate', (event) => {
@@ -132,6 +120,39 @@ function createMainWindow() {
   if (captureMode) {
     scheduleCapture();
   }
+}
+
+// Electron can fail to emit `ready-to-show` for a hidden window that uses
+// titleBarOverlay on Windows (electron/electron#42409). That leaves the very
+// first launch invisible until a second instance ends up showing the window.
+// Reveal the window on the first reliable lifecycle signal instead of relying
+// on that single event.
+function attachRevealHandlers(win, saved, captureMode) {
+  let revealed = false;
+  let timer = null;
+
+  const reveal = () => {
+    if (revealed || win.isDestroyed()) return;
+    revealed = true;
+    clearTimeout(timer);
+    if (saved.maximized && !captureMode) win.maximize();
+    win.show();
+    if (captureMode) win.focus();
+  };
+
+  win.once('ready-to-show', reveal);
+  win.webContents.once('did-finish-load', reveal);
+  win.webContents.on('did-fail-load', (_event, _errorCode, _errorDescription, _validatedURL, isMainFrame) => {
+    if (isMainFrame) reveal();
+  });
+  timer = setTimeout(reveal, 2000);
+
+  win.once('closed', () => {
+    clearTimeout(timer);
+    if (revealMainWindow === reveal) revealMainWindow = null;
+  });
+
+  return reveal;
 }
 
 function registerIpcHandlers() {
